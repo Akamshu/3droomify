@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Shorts Editor - Render & Download</title>
+
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.12.7/dist/umd/ffmpeg.js"></script>
+<script src="https://unpkg.com/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+
+<style>
+:root {
+    --primary: #00f2ea;
+    --secondary: #ff0050;
+    --bg: #121212;
+}
+body {
+    background: var(--bg);
+    color: white;
+    font-family: 'Segoe UI', sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+}
+.editor-container {
+    width: 360px;
+    text-align: center;
+}
+.preview-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 9 / 16;
+    background: #000;
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 20px;
+}
+video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+#subtitleOverlay {
+    position: absolute;
+    bottom: 20%;
+    width: 90%;
+    left: 5%;
+    text-align: center;
+    font-size: 22px;
+    font-weight: 900;
+    color: #fff;
+    text-transform: uppercase;
+    text-shadow: 2px 2px 0px #000, -2px -2px 0px #000, 
+                 2px -2px 0px #000, -2px 2px 0px #000;
+    pointer-events: none;
+    line-height: 1.2;
+}
+.controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+button {
+    padding: 12px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: bold;
+    background: #333;
+    color: white;
+}
+button.active {
+    background: var(--primary);
+    color: black;
+}
+#downloadBtn {
+    grid-column: span 2;
+    background: linear-gradient(45deg, var(--primary), var(--secondary));
+    margin-top: 10px;
+}
+#downloadBtn:disabled {
+    opacity: 0.3;
+}
+input[type="file"] {
+    margin-bottom: 20px;
+}
+#status {
+    font-size: 12px;
+    color: var(--primary);
+    margin-top: 10px;
+    height: 20px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="editor-container">
+    <h1>Shorts Editor 🎬</h1>
+
+    <input type="file" id="videoUpload" accept="video/*">
+
+    <div class="preview-stage">
+        <video id="mainVideo" controls></video>
+        <div id="subtitleOverlay">TAP GENERATE & SPEAK</div>
+    </div>
+
+    <div class="controls">
+        <button onclick="setEffect(event,'none')" class="active">Original</button>
+        <button onclick="setEffect(event,'grayscale(1)')">B&W</button>
+        <button onclick="setEffect(event,'saturate(2.5) contrast(1.1)')">Vibrant</button>
+        <button onclick="startCaptions()">Generate Subtitles</button>
+        <button id="downloadBtn" onclick="renderVideo()" disabled>
+            Render & Download MP4
+        </button>
+    </div>
+
+    <p id="status">Loading FFmpeg...</p>
+</div>
+
+<script>
+const { FFmpeg } = window.FFmpegWasm;
+const { fetchFile, toBlobURL } = window.FFmpegUtil;
+
+const video = document.getElementById('mainVideo');
+const subtitleBox = document.getElementById('subtitleOverlay');
+const status = document.getElementById('status');
+const downloadBtn = document.getElementById('downloadBtn');
+
+let ffmpeg;
+let currentFilter = "none";
+let capturedText = "";
+let recognition;
+
+// ================== INIT FFMPEG ==================
+async function initFFmpeg() {
+    try {
+        const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+
+        ffmpeg = new FFmpeg({
+            log: true,
+        });
+
+        await ffmpeg.load({
+            coreURL: `${baseURL}/ffmpeg-core.js`,
+            wasmURL: `${baseURL}/ffmpeg-core.wasm`,
+        });
+
+        status.innerText = "FFmpeg Ready. Upload a video.";
+    } catch (err) {
+        console.error(err);
+        status.innerText = "FFmpeg failed to load. Run using Live Server.";
+    }
+}
+
+initFFmpeg();
+
+// ================== FILE UPLOAD ==================
+document.getElementById('videoUpload')
+.addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (file) {
+        video.src = URL.createObjectURL(file);
+        downloadBtn.disabled = false;
+        status.innerText = "Video loaded. Apply effects then Render.";
+    }
+});
+
+// ================== EFFECTS ==================
+function setEffect(e, filter) {
+    video.style.filter = filter;
+    currentFilter = filter;
+
+    document.querySelectorAll('.controls button')
+        .forEach(btn => btn.classList.remove('active'));
+
+    e.target.classList.add('active');
+}
+
+// ================== SPEECH CAPTION ==================
+function startCaptions() {
+    const Recognition = window.SpeechRecognition || 
+                        window.webkitSpeechRecognition;
+
+    if (!Recognition) {
+        alert("Speech Recognition not supported.");
+        return;
+    }
+
+    recognition = new Recognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+            .map(result => result[0].transcript)
+            .join(' ');
+        subtitleBox.innerText = transcript;
+        capturedText = transcript;
+    };
+
+    recognition.onend = () => {
+        status.innerText = "Captioning stopped.";
+    };
+
+    video.play();
+    recognition.start();
+    status.innerText = "Listening... Speak now!";
+}
+
+video.onpause = () => {
+    if (recognition) recognition.stop();
+};
+
+// ================== RENDER VIDEO ==================
+async function renderVideo() {
+
+    const fileInput = document.getElementById('videoUpload');
+    if (!fileInput.files[0]) return;
+
+    status.innerText = "Rendering... Please wait.";
+    downloadBtn.disabled = true;
+
+    const file = fileInput.files[0];
+    await ffmpeg.writeFile('input.mp4', await fetchFile(file));
+
+    let ffmpegFilter = "null";
+
+    if (currentFilter.includes('grayscale'))
+        ffmpegFilter = "hue=s=0";
+
+    if (currentFilter.includes('saturate'))
+        ffmpegFilter = "eq=saturation=2.5:contrast=1.1";
+
+    let vfChain = ffmpegFilter;
+
+    if (capturedText.trim() !== "") {
+        const safeText = capturedText
+            .replace(/:/g, '\\:')
+            .replace(/'/g, "\\'");
+        vfChain += `,drawtext=text='${safeText}':fontcolor=white:fontsize=40:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h*0.75`;
+    }
+
+    await ffmpeg.exec([
+        '-i', 'input.mp4',
+        '-vf', vfChain,
+        '-preset', 'ultrafast',
+        '-movflags', '+faststart',
+        '-c:a', 'copy',
+        'output.mp4'
+    ]);
+
+    const data = await ffmpeg.readFile('output.mp4');
+
+    const url = URL.createObjectURL(
+        new Blob([data.buffer], { type: 'video/mp4' })
+    );
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = "edited_clip.mp4";
+    a.click();
+
+    status.innerText = "Export Complete!";
+    downloadBtn.disabled = false;
+}
+</script>
+
+</body>
+</html>
